@@ -12,25 +12,32 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
  */
 class AapClient {
   constructor(card) {
-    this.card = card;
-    this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
-      autonomy_envelope: {
-        ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
-      }
-    };
+    this.card = Object.freeze({ ...card });
+    this.idPrefix = Math.random().toString(36).slice(2, 7);
+    this.counter = 0;
+    this.upholds = Object.freeze([...(card.values?.upholds || [])]);
+
+    // Pre-calculate and freeze internalCard for performance in traceAction
+    this.internalCard = Object.freeze({
+      ...this.card,
+      card_id: this.card.agent_id,
+      values: Object.freeze({ declared: this.upholds }),
+      autonomy_envelope: Object.freeze({
+        ...this.card.autonomy_envelope,
+        bounded_actions: Object.freeze([...(this.card.autonomy_envelope?.permissible_actions || [])]),
+        forbidden_actions: Object.freeze([...(this.card.autonomy_envelope?.forbidden_actions || [])])
+      })
+    });
   }
 
   async traceAction(opts) {
+    // Bolt Optimization: Use session-prefixed counter for faster, collision-resistant trace IDs.
     const trace = {
-      trace_id: `tr-${Math.random().toString(36).slice(2, 11)}`,
+      trace_id: `tr-${this.idPrefix}-${++this.counter}`,
       card_id: this.card.agent_id,
       timestamp: new Date().toISOString(),
       action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.upholds }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
