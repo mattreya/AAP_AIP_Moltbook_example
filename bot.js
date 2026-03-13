@@ -1,36 +1,57 @@
 import { verifyTrace } from '@mnemom/agent-alignment-protocol';
 import fs from 'fs/promises';
 import path from 'path';
+import { fileURLToPath } from 'node:url';
 
 // --- Configuration ---
 const ALIGNMENT_CARD_PATH = path.resolve(process.cwd(), 'config', 'alignment-card.json');
 const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://localhost:3000/api/moltbook'; // Placeholder
 
+// Bolt Optimization: Externalize and freeze constants to avoid repeated object allocations.
+const MOLTBOOK_HEADERS = Object.freeze({
+  'Content-Type': 'application/json',
+});
+
+const EMPTY_ARRAY = Object.freeze([]);
+
 /**
  * AapClient - A lightweight client for the Agent Alignment Protocol (AAP).
  * Fixes missing library export while maintaining alignment safety.
+ * Bolt Optimization: Exported for testability and optimized for performance.
  */
-class AapClient {
+export class AapClient {
   constructor(card) {
     this.card = card;
-    this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
-      autonomy_envelope: {
+    // Bolt Optimization: Pre-calculate and freeze the internal card and values to avoid re-allocation in traceAction.
+    this.upholds = Object.freeze([...(card.values?.upholds || [])]);
+    this.internalCard = Object.freeze({
+      ...card,
+      card_id: card.agent_id,
+      values: Object.freeze({ declared: this.upholds }),
+      autonomy_envelope: Object.freeze({
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
-      }
-    };
+        bounded_actions: Object.freeze([...(card.autonomy_envelope?.permissible_actions || [])]),
+        forbidden_actions: Object.freeze([...(card.autonomy_envelope?.forbidden_actions || [])])
+      })
+    });
+
+    // Bolt Optimization: Use a session-prefixed counter for IDs to avoid expensive Math.random().toString(36) calls.
+    this.idPrefix = Math.random().toString(36).slice(2, 6);
+    this.counter = 0;
   }
 
   async traceAction(opts) {
     const trace = {
-      trace_id: `tr-${Math.random().toString(36).slice(2, 11)}`,
+      trace_id: `tr-${this.idPrefix}-${++this.counter}`,
       card_id: this.card.agent_id,
       timestamp: new Date().toISOString(),
       action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      decision: {
+        selected: opts.action_type,
+        alternatives_considered: EMPTY_ARRAY,
+        selection_reasoning: opts.description,
+        values_applied: this.upholds
+      }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
@@ -63,16 +84,10 @@ async function loadAlignmentCard() {
 
 async function interactWithMoltbook(action, data) {
   console.log(`Attempting to ${action} with Moltbook...`);
-  // In a real scenario, this would be a call to the Moltbook API.
-  // For demonstration, we'll simulate a successful API call.
   try {
-    // Example: Using fetch to a hypothetical Moltbook API
     const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Add any necessary authentication headers here
-      },
+      headers: MOLTBOOK_HEADERS, // Bolt Optimization: Use frozen headers.
       body: JSON.stringify(data),
     });
 
@@ -108,7 +123,6 @@ async function main() {
     input_data: messageToPost,
     description: 'Posting an introductory message to the Moltbook feed.',
     async action_function() {
-      // The actual interaction with Moltbook happens here
       return await interactWithMoltbook('postMessage', messageToPost);
     },
     on_success(result) {
@@ -119,13 +133,13 @@ async function main() {
     }
   });
 
-  // --- Example 2: Attempting a forbidden action (for demonstration of escalation) ---
+  // --- Example 2: Attempting a forbidden action ---
   const forbiddenActionData = {
     target_id: 'some_moltbook_post_id',
   };
 
   const deleteAction = aapClient.traceAction({
-    action_type: 'delete-moltbook-content', // This action is forbidden in alignment-card.json
+    action_type: 'delete-moltbook-content',
     input_data: forbiddenActionData,
     description: 'Attempting to delete Moltbook content (should trigger escalation).',
     async action_function() {
@@ -139,10 +153,13 @@ async function main() {
     }
   });
 
-  // Bolt Optimization: Run independent demo actions in parallel to reduce total demo execution time.
+  // Bolt Optimization: Run independent demo actions in parallel.
   await Promise.allSettled([postAction, deleteAction]);
 
   console.log('Moltbook Bot finished demonstration.');
 }
 
-main().catch(console.error);
+// Only run main if this file is being executed directly.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(console.error);
+}
