@@ -2,6 +2,13 @@ import { verifyTrace } from '@mnemom/agent-alignment-protocol';
 import fs from 'fs/promises';
 import path from 'path';
 
+// --- Performance Constants ---
+// Pre-allocating and freezing static objects avoids repeated allocations in hot paths.
+const EMPTY_ARRAY = Object.freeze([]);
+const MOLTBOOK_HEADERS = Object.freeze({
+  'Content-Type': 'application/json',
+});
+
 // --- Configuration ---
 const ALIGNMENT_CARD_PATH = path.resolve(process.cwd(), 'config', 'alignment-card.json');
 const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://localhost:3000/api/moltbook'; // Placeholder
@@ -13,13 +20,15 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
 class AapClient {
   constructor(card) {
     this.card = card;
+    // Pre-calculating and freezing internal alignment data improves performance in the traceAction path.
     this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
+      ...card,
+      card_id: card.agent_id,
+      values: { declared: Object.freeze([...(card.values?.upholds || [])]) },
       autonomy_envelope: {
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
+        bounded_actions: Object.freeze([...(card.autonomy_envelope?.permissible_actions || [])]),
+        forbidden_actions: Object.freeze([...(card.autonomy_envelope?.forbidden_actions || [])])
       }
     };
   }
@@ -30,7 +39,12 @@ class AapClient {
       card_id: this.card.agent_id,
       timestamp: new Date().toISOString(),
       action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      decision: {
+        selected: opts.action_type,
+        alternatives_considered: EMPTY_ARRAY, // Reuse frozen empty array
+        selection_reasoning: opts.description,
+        values_applied: this.internalCard.values.declared // Reuse pre-calculated declared values
+      }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
@@ -67,13 +81,12 @@ async function interactWithMoltbook(action, data) {
   // For demonstration, we'll simulate a successful API call.
   try {
     // Example: Using fetch to a hypothetical Moltbook API
+    // Optimization: Use frozen headers and add a request timeout.
     const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Add any necessary authentication headers here
-      },
+      headers: MOLTBOOK_HEADERS,
       body: JSON.stringify(data),
+      signal: AbortSignal.timeout(10000), // 10 second timeout
     });
 
     if (!response.ok) {
