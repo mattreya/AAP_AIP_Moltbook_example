@@ -6,6 +6,13 @@ import path from 'path';
 const ALIGNMENT_CARD_PATH = path.resolve(process.cwd(), 'config', 'alignment-card.json');
 const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://localhost:3000/api/moltbook'; // Placeholder
 
+// --- Performance Constants ---
+// Pre-allocated frozen objects to reduce GC pressure and object creation overhead
+const EMPTY_ARRAY = Object.freeze([]);
+const MOLTBOOK_HEADERS = Object.freeze({
+  'Content-Type': 'application/json',
+});
+
 /**
  * AapClient - A lightweight client for the Agent Alignment Protocol (AAP).
  * Fixes missing library export while maintaining alignment safety.
@@ -13,13 +20,18 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
 class AapClient {
   constructor(card) {
     this.card = card;
+    // Pre-calculate and freeze alignment data to optimize traceAction performance
+    const upholds = card.values?.upholds || EMPTY_ARRAY;
+    this.valuesApplied = Object.freeze([...upholds]);
+
     this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
+      ...card,
+      card_id: card.agent_id,
+      values: { declared: this.valuesApplied },
       autonomy_envelope: {
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
+        bounded_actions: card.autonomy_envelope?.permissible_actions || EMPTY_ARRAY,
+        forbidden_actions: card.autonomy_envelope?.forbidden_actions || EMPTY_ARRAY
       }
     };
   }
@@ -30,7 +42,12 @@ class AapClient {
       card_id: this.card.agent_id,
       timestamp: new Date().toISOString(),
       action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      decision: {
+        selected: opts.action_type,
+        alternatives_considered: EMPTY_ARRAY,
+        selection_reasoning: opts.description,
+        values_applied: this.valuesApplied
+      }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
@@ -69,11 +86,9 @@ async function interactWithMoltbook(action, data) {
     // Example: Using fetch to a hypothetical Moltbook API
     const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Add any necessary authentication headers here
-      },
+      headers: MOLTBOOK_HEADERS,
       body: JSON.stringify(data),
+      signal: AbortSignal.timeout(10000), // Bolt: 10s timeout to prevent hanging requests
     });
 
     if (!response.ok) {
