@@ -2,7 +2,7 @@
 
 Repository TODO list: improvements to `bot.js` and supporting files
 
-- [ ] Add fetch fallback and request timeout (AbortController)
+- [x] Add fetch fallback and request timeout (AbortController)
 - [ ] Implement retries with exponential backoff for network calls
 - [ ] Replace `process.exit` with thrown errors and central error handler
 - [ ] Validate `config/alignment-card.json` schema at startup (ajv or simple checks)
