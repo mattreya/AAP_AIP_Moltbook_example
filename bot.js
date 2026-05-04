@@ -6,6 +6,12 @@ import path from 'path';
 const ALIGNMENT_CARD_PATH = path.resolve(process.cwd(), 'config', 'alignment-card.json');
 const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://localhost:3000/api/moltbook'; // Placeholder
 
+// --- Performance Constants ---
+const EMPTY_ARRAY = Object.freeze([]);
+const MOLTBOOK_HEADERS = Object.freeze({
+  'Content-Type': 'application/json',
+});
+
 /**
  * AapClient - A lightweight client for the Agent Alignment Protocol (AAP).
  * Fixes missing library export while maintaining alignment safety.
@@ -13,13 +19,17 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
 class AapClient {
   constructor(card) {
     this.card = card;
+    // Bolt Optimization: Pre-calculate and freeze alignment sub-arrays to optimize traceAction and avoid repeated allocations.
     this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
+      ...card,
+      card_id: card.agent_id,
+      values: {
+        declared: card.values?.upholds ? Object.freeze([...card.values.upholds]) : EMPTY_ARRAY
+      },
       autonomy_envelope: {
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
+        bounded_actions: card.autonomy_envelope?.permissible_actions ? Object.freeze([...card.autonomy_envelope.permissible_actions]) : EMPTY_ARRAY,
+        forbidden_actions: card.autonomy_envelope?.forbidden_actions ? Object.freeze([...card.autonomy_envelope.forbidden_actions]) : EMPTY_ARRAY
       }
     };
   }
@@ -30,7 +40,8 @@ class AapClient {
       card_id: this.card.agent_id,
       timestamp: new Date().toISOString(),
       action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      // Bolt Optimization: Use pre-calculated frozen arrays to reduce allocation overhead in hot path.
+      decision: { selected: opts.action_type, alternatives_considered: EMPTY_ARRAY, selection_reasoning: opts.description, values_applied: this.internalCard.values.declared }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
@@ -67,12 +78,10 @@ async function interactWithMoltbook(action, data) {
   // For demonstration, we'll simulate a successful API call.
   try {
     // Example: Using fetch to a hypothetical Moltbook API
+    // Bolt Optimization: Use frozen global headers to avoid repeated allocation.
     const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Add any necessary authentication headers here
-      },
+      headers: MOLTBOOK_HEADERS,
       body: JSON.stringify(data),
     });
 
