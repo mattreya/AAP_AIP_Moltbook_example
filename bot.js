@@ -13,13 +13,20 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
 class AapClient {
   constructor(card) {
     this.card = card;
+    // Pre-calculate and freeze alignment arrays to reduce allocation overhead in traceAction
+    const upholds = Object.freeze([...(card.values?.upholds || [])]);
+    const permissible = Object.freeze([...(card.autonomy_envelope?.permissible_actions || [])]);
+    const forbidden = Object.freeze([...(card.autonomy_envelope?.forbidden_actions || [])]);
+
+    this.upholds = upholds;
     this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
+      ...card,
+      card_id: card.agent_id,
+      values: { declared: upholds },
       autonomy_envelope: {
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
+        bounded_actions: permissible,
+        forbidden_actions: forbidden
       }
     };
   }
@@ -30,7 +37,7 @@ class AapClient {
       card_id: this.card.agent_id,
       timestamp: new Date().toISOString(),
       action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.upholds }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
