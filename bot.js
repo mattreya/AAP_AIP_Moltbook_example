@@ -13,39 +13,46 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
 class AapClient {
   constructor(card) {
     this.card = card;
+    this.agentId = card.agent_id;
+    this.upholds = Object.freeze([...(card.values?.upholds || [])]);
+
+    // Bolt Optimization: Pre-calculate and freeze internalCard sub-properties to reduce allocation pressure.
     this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
+      ...card,
+      card_id: this.agentId,
+      values: { declared: this.upholds },
       autonomy_envelope: {
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
+        bounded_actions: Object.freeze([...(card.autonomy_envelope?.permissible_actions || [])]),
+        forbidden_actions: Object.freeze([...(card.autonomy_envelope?.forbidden_actions || [])])
       }
     };
   }
 
   async traceAction(opts) {
+    // Bolt Optimization: Use object destructuring for opts and reuse pre-calculated values to minimize overhead.
+    const { action_type, input_data, description, on_failure, on_success, action_function } = opts;
     const trace = {
       trace_id: `tr-${Math.random().toString(36).slice(2, 11)}`,
-      card_id: this.card.agent_id,
+      card_id: this.agentId,
       timestamp: new Date().toISOString(),
-      action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      action: { type: action_type, name: action_type, category: 'bounded', parameters: input_data },
+      decision: { selected: action_type, alternatives_considered: [], selection_reasoning: description, values_applied: this.upholds }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
     if (!verification.verified) {
       const error = new Error(`Alignment verification failed: ${verification.violations[0].description}`);
-      if (opts.on_failure) opts.on_failure(error);
+      if (on_failure) on_failure(error);
       return;
     }
 
     try {
-      const result = await opts.action_function();
-      if (opts.on_success) opts.on_success({ ...result, trace, verification });
+      const result = await action_function();
+      if (on_success) on_success({ ...result, trace, verification });
       return result;
     } catch (error) {
-      if (opts.on_failure) opts.on_failure(error);
+      if (on_failure) on_failure(error);
       throw error;
     }
   }
@@ -61,6 +68,12 @@ async function loadAlignmentCard() {
   }
 }
 
+// Bolt Optimization: Hoist and freeze default headers to avoid repeated object allocations.
+const DEFAULT_HEADERS = Object.freeze({
+  'Content-Type': 'application/json',
+  // Add any necessary authentication headers here
+});
+
 async function interactWithMoltbook(action, data) {
   console.log(`Attempting to ${action} with Moltbook...`);
   // In a real scenario, this would be a call to the Moltbook API.
@@ -69,10 +82,7 @@ async function interactWithMoltbook(action, data) {
     // Example: Using fetch to a hypothetical Moltbook API
     const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Add any necessary authentication headers here
-      },
+      headers: DEFAULT_HEADERS,
       body: JSON.stringify(data),
     });
 
