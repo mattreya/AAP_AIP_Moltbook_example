@@ -5,6 +5,8 @@ import path from 'path';
 // --- Configuration ---
 const ALIGNMENT_CARD_PATH = path.resolve(process.cwd(), 'config', 'alignment-card.json');
 const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://localhost:3000/api/moltbook'; // Placeholder
+// Bolt Optimization: Hoist and freeze common headers to avoid redundant allocations in the fetch hot path.
+const DEFAULT_HEADERS = Object.freeze({ 'Content-Type': 'application/json' });
 
 /**
  * AapClient - A lightweight client for the Agent Alignment Protocol (AAP).
@@ -13,39 +15,54 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
 class AapClient {
   constructor(card) {
     this.card = card;
-    this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
-      autonomy_envelope: {
+    // Bolt Optimization: Pre-calculate and freeze alignment data in the constructor.
+    // This avoids redundant property lookups, array allocations, and nullish coalescing
+    // during every high-frequency traceAction call.
+    this.agentId = card.agent_id;
+    this.upholds = Object.freeze([...(card.values?.upholds || [])]);
+    this.EMPTY_ARRAY = Object.freeze([]);
+
+    const boundedActions = Object.freeze([...(card.autonomy_envelope?.permissible_actions || [])]);
+    const forbiddenActions = Object.freeze([...(card.autonomy_envelope?.forbidden_actions || [])]);
+
+    this.internalCard = Object.freeze({
+      ...card,
+      card_id: this.agentId,
+      values: Object.freeze({ declared: this.upholds }),
+      autonomy_envelope: Object.freeze({
         ...card.autonomy_envelope,
-        bounded_actions: card.autonomy_envelope?.permissible_actions || [],
-        forbidden_actions: card.autonomy_envelope?.forbidden_actions || []
-      }
-    };
+        bounded_actions: boundedActions,
+        forbidden_actions: forbiddenActions
+      })
+    });
   }
 
-  async traceAction(opts) {
+  /**
+   * Bolt Optimization: Use object destructuring for the arguments to minimize
+   * property access overhead and leverage pre-calculated, frozen instance properties.
+   */
+  async traceAction({ action_type, input_data, description, action_function, on_success, on_failure }) {
     const trace = {
       trace_id: `tr-${Math.random().toString(36).slice(2, 11)}`,
-      card_id: this.card.agent_id,
+      card_id: this.agentId,
       timestamp: new Date().toISOString(),
-      action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      action: { type: action_type, name: action_type, category: 'bounded', parameters: input_data },
+      decision: { selected: action_type, alternatives_considered: this.EMPTY_ARRAY, selection_reasoning: description, values_applied: this.upholds }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
     if (!verification.verified) {
       const error = new Error(`Alignment verification failed: ${verification.violations[0].description}`);
-      if (opts.on_failure) opts.on_failure(error);
+      if (on_failure) on_failure(error);
       return;
     }
 
     try {
-      const result = await opts.action_function();
-      if (opts.on_success) opts.on_success({ ...result, trace, verification });
+      const result = await action_function();
+      if (on_success) on_success({ ...result, trace, verification });
       return result;
     } catch (error) {
-      if (opts.on_failure) opts.on_failure(error);
+      if (on_failure) on_failure(error);
       throw error;
     }
   }
@@ -70,7 +87,7 @@ async function interactWithMoltbook(action, data) {
     const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...DEFAULT_HEADERS,
         // Add any necessary authentication headers here
       },
       body: JSON.stringify(data),
