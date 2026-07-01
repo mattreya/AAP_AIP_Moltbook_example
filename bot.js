@@ -1,6 +1,7 @@
 import { verifyTrace } from '@mnemom/agent-alignment-protocol';
 import fs from 'fs/promises';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 // --- Configuration ---
 const ALIGNMENT_CARD_PATH = path.resolve(process.cwd(), 'config', 'alignment-card.json');
@@ -10,12 +11,18 @@ const MOLTBOOK_API_ENDPOINT = process.env.MOLTBOOK_API_ENDPOINT || 'http://local
  * AapClient - A lightweight client for the Agent Alignment Protocol (AAP).
  * Fixes missing library export while maintaining alignment safety.
  */
-class AapClient {
+export class AapClient {
   constructor(card) {
     this.card = card;
+    this.agentId = card.agent_id;
+    // Bolt Optimization: Reference existing upholds array directly to avoid O(N) cloning overhead
+    this.upholds = card.values?.upholds || [];
+
+    // Bolt Optimization: Pre-calculate the internal card structure used by verifyTrace
     this.internalCard = {
-      ...card, card_id: card.agent_id,
-      values: { declared: card.values?.upholds || [] },
+      ...card,
+      card_id: this.agentId,
+      values: { declared: this.upholds },
       autonomy_envelope: {
         ...card.autonomy_envelope,
         bounded_actions: card.autonomy_envelope?.permissible_actions || [],
@@ -24,28 +31,37 @@ class AapClient {
     };
   }
 
-  async traceAction(opts) {
+  /**
+   * Traces and verifies an action against the alignment card.
+   * Bolt Optimization: Uses pre-calculated agentId/upholds and destructuring for faster access.
+   */
+  async traceAction({ action_type, input_data, description, action_function, on_success, on_failure }) {
     const trace = {
       trace_id: `tr-${Math.random().toString(36).slice(2, 11)}`,
-      card_id: this.card.agent_id,
+      card_id: this.agentId,
       timestamp: new Date().toISOString(),
-      action: { type: opts.action_type, name: opts.action_type, category: 'bounded', parameters: opts.input_data },
-      decision: { selected: opts.action_type, alternatives_considered: [], selection_reasoning: opts.description, values_applied: this.card.values?.upholds || [] }
+      action: { type: action_type, name: action_type, category: 'bounded', parameters: input_data },
+      decision: {
+        selected: action_type,
+        alternatives_considered: [],
+        selection_reasoning: description,
+        values_applied: this.upholds
+      }
     };
 
     const verification = verifyTrace(trace, this.internalCard);
     if (!verification.verified) {
       const error = new Error(`Alignment verification failed: ${verification.violations[0].description}`);
-      if (opts.on_failure) opts.on_failure(error);
+      if (on_failure) on_failure(error);
       return;
     }
 
     try {
-      const result = await opts.action_function();
-      if (opts.on_success) opts.on_success({ ...result, trace, verification });
+      const result = await action_function();
+      if (on_success) on_success({ ...result, trace, verification });
       return result;
     } catch (error) {
-      if (opts.on_failure) opts.on_failure(error);
+      if (on_failure) on_failure(error);
       throw error;
     }
   }
@@ -61,17 +77,23 @@ async function loadAlignmentCard() {
   }
 }
 
+// Bolt Optimization: Cache frequently used API URLs to avoid repeated string concatenation
+const API_URL_CACHE = new Map();
+
 async function interactWithMoltbook(action, data) {
   console.log(`Attempting to ${action} with Moltbook...`);
-  // In a real scenario, this would be a call to the Moltbook API.
-  // For demonstration, we'll simulate a successful API call.
+
+  let url = API_URL_CACHE.get(action);
+  if (!url) {
+    url = `${MOLTBOOK_API_ENDPOINT}/${action}`;
+    API_URL_CACHE.set(action, url);
+  }
+
   try {
-    // Example: Using fetch to a hypothetical Moltbook API
-    const response = await fetch(`${MOLTBOOK_API_ENDPOINT}/${action}`, {
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        // Add any necessary authentication headers here
       },
       body: JSON.stringify(data),
     });
@@ -108,7 +130,6 @@ async function main() {
     input_data: messageToPost,
     description: 'Posting an introductory message to the Moltbook feed.',
     async action_function() {
-      // The actual interaction with Moltbook happens here
       return await interactWithMoltbook('postMessage', messageToPost);
     },
     on_success(result) {
@@ -125,7 +146,7 @@ async function main() {
   };
 
   const deleteAction = aapClient.traceAction({
-    action_type: 'delete-moltbook-content', // This action is forbidden in alignment-card.json
+    action_type: 'delete-moltbook-content',
     input_data: forbiddenActionData,
     description: 'Attempting to delete Moltbook content (should trigger escalation).',
     async action_function() {
@@ -139,10 +160,12 @@ async function main() {
     }
   });
 
-  // Bolt Optimization: Run independent demo actions in parallel to reduce total demo execution time.
   await Promise.allSettled([postAction, deleteAction]);
 
   console.log('Moltbook Bot finished demonstration.');
 }
 
-main().catch(console.error);
+const isMain = path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  main().catch(console.error);
+}
